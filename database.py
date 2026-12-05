@@ -66,6 +66,18 @@ CREATE TABLE IF NOT EXISTS coderooms (
     enabled INTEGER NOT NULL DEFAULT 1,
     last_allocated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS fixture_slot_panels (
+    fixture_id TEXT PRIMARY KEY,
+    team_a_slot INTEGER,
+    team_b_slot INTEGER,
+    channel_id TEXT NOT NULL,
+    message_id TEXT,
+    created_by TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    booking_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS bookings (
     booking_id TEXT PRIMARY KEY,
     fixture_id TEXT NOT NULL,
