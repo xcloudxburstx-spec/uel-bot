@@ -57,7 +57,7 @@ def slot_panel_embed(fixture, panel, options, occupied):
     embed = discord.Embed(
         title="UEL KICKOFF SLOT SELECTION",
         description=(
-            f"**{fixture['team_a_name']} vs {fixture['team_b_name']}**\\n"
+            f"**{fixture['team_a_name']} vs {fixture['team_b_name']}**\n"
             f"{fixture['stage'] or 'Fixture'} · Matchday {fixture['round_number'] or 1}"
             + (f" · {fixture['match_date']}" if fixture['match_date'] else "")
         ),
@@ -69,11 +69,11 @@ def slot_panel_embed(fixture, panel, options, occupied):
     embed.add_field(name=fixture["team_b_name"], value=f"Slot {b}" if b else "Not selected", inline=True)
     if panel["status"] == "locked" and a == b:
         match = next((r for r in options if int(r["slot_number"]) == int(a)), None)
-        when = f"\\n{parse_dt(match['starts_at']).strftime('%B %d, %Y · %H:%M UTC')}" if match else ""
+        when = f"\n{parse_dt(match['starts_at']).strftime('%B %d, %Y · %H:%M UTC')}" if match else ""
         embed.add_field(name="Kickoff locked", value=f"**Slot {a}**{when}", inline=False)
         embed.set_footer(text="Both teams selected the same slot. This kickoff is confirmed.")
     else:
-        embed.add_field(name="Kickoff slots", value="\\n".join(
+        embed.add_field(name="Kickoff slots", value="\n".join(
             f"Slot {n}" + (" — **booked**" if n in occupied else " — **booked for this match**" if n == a == b else "")
             for n in range(1, 17)
         ), inline=False)
@@ -97,6 +97,8 @@ class TeamSlotSelect(discord.ui.Select):
             if number == current:
                 label += " · your current choice"
             choices.append(discord.SelectOption(label=label[:100], value=str(number), default=(number == current)))
+        if not choices:
+            choices = [discord.SelectOption(label="No available slots", value="0")]
         super().__init__(
             placeholder=f"Choose {('Team A' if side == 'A' else 'Team B')}'s kickoff slot",
             min_values=1, max_values=1, options=choices[:25],
