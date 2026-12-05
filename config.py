@@ -21,11 +21,23 @@ def _optional_id(value: str, name: str) -> int | None:
     return int(value)
 
 
+def _optional_discord_id(value: str) -> int | None:
+    """Parse an optional Discord ID; ignore untouched template placeholders."""
+    value = value.strip()
+    if not value or value.startswith("YOUR_"):
+        return None
+    if not value.isdigit():
+        raise ValueError(f"Expected a numeric Discord ID, got {value!r}")
+    return int(value)
+
+
 def _ids(value: str) -> tuple[int, ...]:
     result = []
     for part in value.split(","):
         part = part.strip()
         if part:
+            if part.startswith("YOUR_"):
+                continue
             if not part.isdigit():
                 raise ValueError(f"Expected comma-separated Discord IDs, got {part!r}")
             result.append(int(part))
@@ -71,7 +83,7 @@ class Settings:
             raise ValueError("EXPECTED_LEGS must be between 1 and 8")
         return cls(
             discord_token=os.getenv("DISCORD_TOKEN", "").strip(),
-            guild_id=int(guild) if guild else None,
+            guild_id=_optional_discord_id(guild),
             website_url=os.getenv("WEBSITE_URL", "https://uel-league-control-production.up.railway.app").rstrip("/"),
             bot_api_token=os.getenv("BOT_API_TOKEN", "").strip(),
             database_path=db_path,
