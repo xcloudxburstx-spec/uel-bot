@@ -113,6 +113,19 @@ class UELBot(commands.Bot):
             except Exception:
                 self.logger.exception("Could not restore booking approval view for %s", row["booking_id"])
 
+        for row in await self.db.fetchall("SELECT fixture_id,message_id FROM fixture_slot_panels WHERE status='open' AND message_id IS NOT NULL"):
+            from cogs.scheduling import FixtureSlotView
+            try:
+                panel = await self.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (row["fixture_id"],))
+                fixture = await self.db.fetchone("SELECT * FROM fixtures WHERE fixture_id=?", (row["fixture_id"],))
+                options = await self.db.fetchall("SELECT * FROM slot_options WHERE enabled=1 AND slot_number BETWEEN 1 AND 16 ORDER BY slot_number")
+                occupied_rows = await self.db.fetchall("SELECT slot_number FROM bookings WHERE status IN ('pending','confirmed','allocating','in_progress','completed') AND fixture_id<>?", (row["fixture_id"],))
+                occupied = {int(item["slot_number"]) for item in occupied_rows}
+                if panel and fixture:
+                    self.add_view(FixtureSlotView(self, row["fixture_id"], options, panel, occupied), message_id=int(row["message_id"]))
+            except Exception:
+                self.logger.exception("Could not restore fixture slot panel for %s", row["fixture_id"])
+
         # Register slash commands in the background. A Discord REST rate limit
         # must not hold up the Gateway connection and leave the bot appearing offline.
         asyncio.create_task(self._sync_application_commands(), name="uel-command-sync")
