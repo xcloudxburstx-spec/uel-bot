@@ -52,10 +52,147 @@ class BookingDecisionView(discord.ui.View):
         self.add_item(BookingDecisionButton(bot, booking_id, False))
 
 
+
+def slot_panel_embed(fixture, panel, options, occupied):
+    embed = discord.Embed(
+        title="UEL KICKOFF SLOT SELECTION",
+        description=(
+            f"**{fixture['team_a_name']} vs {fixture['team_b_name']}**\\n"
+            f"{fixture['stage'] or 'Fixture'} · Matchday {fixture['round_number'] or 1}"
+            + (f" · {fixture['match_date']}" if fixture['match_date'] else "")
+        ),
+        color=0xDDE4EF,
+    )
+    a = panel["team_a_slot"]
+    b = panel["team_b_slot"]
+    embed.add_field(name=fixture["team_a_name"], value=f"Slot {a}" if a else "Not selected", inline=True)
+    embed.add_field(name=fixture["team_b_name"], value=f"Slot {b}" if b else "Not selected", inline=True)
+    if panel["status"] == "locked" and a == b:
+        match = next((r for r in options if int(r["slot_number"]) == int(a)), None)
+        when = f"\\n{parse_dt(match['starts_at']).strftime('%B %d, %Y · %H:%M UTC')}" if match else ""
+        embed.add_field(name="Kickoff locked", value=f"**Slot {a}**{when}", inline=False)
+        embed.set_footer(text="Both teams selected the same slot. This kickoff is confirmed.")
+    else:
+        embed.add_field(name="Kickoff slots", value="\\n".join(
+            f"Slot {n}" + (" — **booked**" if n in occupied else " — **booked for this match**" if n == a == b else "")
+            for n in range(1, 17)
+        ), inline=False)
+        embed.set_footer(text="Each team's manager/assistant selects a slot. Kickoff locks when both choices match.")
+    return embed
+
+
+class TeamSlotSelect(discord.ui.Select):
+    def __init__(self, bot, fixture_id: str, side: str, options: list, current: int | None, occupied: set[int]):
+        self.bot = bot
+        self.fixture_id = fixture_id
+        self.side = side
+        choices = []
+        for row in options:
+            number = int(row["slot_number"])
+            if number < 1 or number > 16:
+                continue
+            if number in occupied and number != current:
+                continue
+            label = f"Slot {number}"
+            if number == current:
+                label += " · your current choice"
+            choices.append(discord.SelectOption(label=label[:100], value=str(number), default=(number == current)))
+        super().__init__(
+            placeholder=f"Choose {('Team A' if side == 'A' else 'Team B')}'s kickoff slot",
+            min_values=1, max_values=1, options=choices[:25],
+            custom_id=f"uel:fixture-slot:{fixture_id}:{side}",
+            disabled=not choices,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        fixture = await self.bot.db.fetchone("SELECT * FROM fixtures WHERE fixture_id=?", (self.fixture_id,))
+        panel = await self.bot.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (self.fixture_id,))
+        if not fixture or not panel or panel["status"] != "open":
+            await interaction.response.send_message("This fixture's slot selection is no longer open.", ephemeral=True)
+            return
+        team_id = str(fixture["team_a_id"] if self.side == "A" else fixture["team_b_id"])
+        if not await is_staff(self.bot.db, team_id, interaction.user.id):
+            await interaction.response.send_message("Only that team's configured manager or assistant manager can choose its slot.", ephemeral=True)
+            return
+
+        chosen = int(self.values[0])
+        async with self.bot.fixture_slot_lock:
+            panel = await self.bot.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (self.fixture_id,))
+            if not panel or panel["status"] != "open":
+                await interaction.response.send_message("This fixture's slot selection has already closed.", ephemeral=True)
+                return
+            option = await self.bot.db.fetchone("SELECT * FROM slot_options WHERE slot_number=? AND enabled=1", (chosen,))
+            if not option or chosen > 16:
+                await interaction.response.send_message("That kickoff slot is not configured.", ephemeral=True)
+                return
+            now = datetime.now(timezone.utc)
+            if parse_dt(option["starts_at"]) <= now:
+                await interaction.response.send_message("That slot has already started. Choose a future slot.", ephemeral=True)
+                return
+            occupied_rows = await self.bot.db.fetchall(
+                "SELECT slot_number FROM bookings WHERE status IN ('pending','confirmed','allocating','in_progress','completed')"
+            )
+            occupied = {int(row["slot_number"]) for row in occupied_rows}
+            if chosen in occupied:
+                await interaction.response.send_message("That slot is already booked for another fixture.", ephemeral=True)
+                return
+            column = "team_a_slot" if self.side == "A" else "team_b_slot"
+            await self.bot.db.execute(
+                f"UPDATE fixture_slot_panels SET {column}=?,updated_at=? WHERE fixture_id=? AND status='open'",
+                (chosen, utc_now(), self.fixture_id),
+            )
+            panel = await self.bot.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (self.fixture_id,))
+            if panel["team_a_slot"] and panel["team_a_slot"] == panel["team_b_slot"]:
+                slot_row = await self.bot.db.fetchone("SELECT * FROM slot_options WHERE slot_number=? AND enabled=1", (chosen,))
+                duration = int(await self.bot.db.setting("match_duration_minutes", "120") or "120")
+                start = parse_dt(slot_row["starts_at"])
+                end = start + timedelta(minutes=max(15, duration))
+                active = await self.bot.db.fetchall("SELECT * FROM bookings WHERE status IN ('pending','confirmed','allocating','in_progress')")
+                for existing in active:
+                    if not ({str(fixture["team_a_id"]), str(fixture["team_b_id"])} & {str(existing["team_a_id"]), str(existing["team_b_id"])}):
+                        continue
+                    other_start = parse_dt(existing["starts_at"])
+                    other_end = other_start + timedelta(minutes=max(15, duration))
+                    if start < other_end and other_start < end:
+                        await self.bot.db.execute(f"UPDATE fixture_slot_panels SET {column}=NULL,updated_at=? WHERE fixture_id=?", (utc_now(), self.fixture_id))
+                        await interaction.response.send_message("One of these teams already has an overlapping match booking. The selection was not locked.", ephemeral=True)
+                        return
+                booking_id = str(uuid.uuid4())
+                await self.bot.db.execute(
+                    "INSERT INTO bookings(booking_id,fixture_id,team_a_id,team_b_id,slot_number,starts_at,requested_by,requesting_team_id,status,expected_legs,matchday,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (booking_id, self.fixture_id, fixture["team_a_id"], fixture["team_b_id"], chosen, start.isoformat(timespec="seconds"), str(interaction.user.id), team_id, "confirmed", self.bot.settings.expected_legs, int(fixture["round_number"] or 1), utc_now(), utc_now()),
+                )
+                await self.bot.db.execute(
+                    "UPDATE fixture_slot_panels SET status='locked',booking_id=?,updated_at=? WHERE fixture_id=?",
+                    (booking_id, utc_now(), self.fixture_id),
+                )
+                await self.bot.db.audit(str(interaction.user.id), "booking.slot_locked", {"booking_id": booking_id, "fixture_id": self.fixture_id, "slot_number": chosen})
+            panel = await self.bot.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (self.fixture_id,))
+            options = await self.bot.db.fetchall("SELECT * FROM slot_options WHERE enabled=1 ORDER BY slot_number")
+            occupied_rows = await self.bot.db.fetchall(
+                "SELECT slot_number FROM bookings WHERE status IN ('pending','confirmed','allocating','in_progress','completed') AND fixture_id<>?",
+                (self.fixture_id,),
+            )
+            occupied = {int(row["slot_number"]) for row in occupied_rows}
+            embed = slot_panel_embed(fixture, panel, options, occupied)
+            view = FixtureSlotView(self.bot, self.fixture_id, options, panel, occupied) if panel["status"] == "open" else None
+            await interaction.response.edit_message(embed=embed, view=view)
+            if panel["status"] == "locked":
+                await interaction.followup.send(f"**Kickoff locked: Slot {chosen}.** Both teams selected the same slot.", ephemeral=False)
+
+
+class FixtureSlotView(discord.ui.View):
+    def __init__(self, bot, fixture_id: str, options: list, panel, occupied: set[int]):
+        super().__init__(timeout=None)
+        self.add_item(TeamSlotSelect(bot, fixture_id, "A", options, panel["team_a_slot"], occupied))
+        self.add_item(TeamSlotSelect(bot, fixture_id, "B", options, panel["team_b_slot"], occupied))
+
+
 class Scheduling(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self._booking_lock = asyncio.Lock()
+        self.bot.fixture_slot_lock = asyncio.Lock()
 
     async def fixture_autocomplete(self, interaction: discord.Interaction, current: str):
         rows = await self.bot.db.fetchall("SELECT fixture_id,team_a_name,team_b_name,stage,round_number FROM fixtures WHERE lower(team_a_name||' '||team_b_name) LIKE ? OR fixture_id LIKE ? ORDER BY round_number LIMIT 25", (f"%{current.lower()}%", f"%{current}%"))
@@ -65,93 +202,49 @@ class Scheduling(commands.Cog):
         rows = await self.bot.db.fetchall("SELECT slot_number,label,starts_at FROM slot_options WHERE enabled=1 ORDER BY starts_at LIMIT 25")
         return [app_commands.Choice(name=f"Slot {r['slot_number']} · {r['label']} · {parse_dt(r['starts_at']).strftime('%d %b %H:%M UTC')}"[:100], value=r["slot_number"]) for r in rows]
 
-    @app_commands.command(name="slot", description="Request an agreed UEL fixture timeslot")
-    @app_commands.choices(team_side=[app_commands.Choice(name="Team A", value="A"), app_commands.Choice(name="Team B", value="B")])
-    @app_commands.describe(fixture_id="Choose the website fixture", slot_number="Choose one of the configured 19 slots", team_side="Which side you are booking for (required if you manage both teams)")
-    async def slot(self, interaction: discord.Interaction, fixture_id: str, slot_number: int, team_side: str = "A"):
-        if interaction.guild is None:
-            await interaction.response.send_message("Run `/slot` from inside the UEL server.", ephemeral=True)
+
+    @app_commands.command(name="slot", description="Post a fixture slot picker for both teams")
+    @app_commands.describe(fixture_id="Choose the website fixture")
+    async def slot(self, interaction: discord.Interaction, fixture_id: str):
+        if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message("Run `/slot` in a server text channel.", ephemeral=True)
             return
         managed = await managed_teams(self.bot.db, interaction.user.id)
-        if not managed:
-            await interaction.response.send_message("You are not configured as a UEL manager or assistant manager. Ask an administrator to configure your team access.", ephemeral=True)
-            return
         fixture = await self.bot.db.fetchone("SELECT * FROM fixtures WHERE fixture_id=?", (fixture_id,))
         if not fixture:
-            await interaction.response.send_message("Fixture not found. Run `/syncdata` or check the fixture selection.", ephemeral=True)
+            await interaction.response.send_message("Fixture not found. Run `/syncdata` first.", ephemeral=True)
             return
-        staff_team_ids = {t["team_id"] for t in managed}
-        side_ids = {str(fixture["team_a_id"]), str(fixture["team_b_id"])}
-        valid = staff_team_ids & side_ids
-        if not valid:
-            await interaction.response.send_message("You are not a manager or assistant manager of either team in this fixture.", ephemeral=True)
+        allowed = {str(t["team_id"]) for t in managed}
+        if not ({str(fixture["team_a_id"]), str(fixture["team_b_id"])} & allowed) and not is_admin(interaction):
+            await interaction.response.send_message("Only a manager/assistant of either team, or a UEL administrator, can open this slot picker.", ephemeral=True)
             return
-        selected_team_id = next(iter(valid)) if len(valid) == 1 else str(fixture["team_a_id"] if team_side == "A" else fixture["team_b_id"])
-        if selected_team_id not in valid:
-            await interaction.response.send_message(f"You are not configured as staff for Team {team_side} in this fixture.", ephemeral=True)
+        configured = await self.bot.db.fetchall("SELECT * FROM slot_options WHERE enabled=1 AND slot_number BETWEEN 1 AND 16 ORDER BY slot_number")
+        if not configured:
+            await interaction.response.send_message("No kickoff slots are configured. An administrator must configure slots 1–16 with `/setslot`.", ephemeral=True)
             return
-        own_team_id = selected_team_id
-        async with self._booking_lock:
-            slot = await self.bot.db.fetchone("SELECT * FROM slot_options WHERE slot_number=? AND enabled=1", (slot_number,))
-            if not slot:
-                await interaction.response.send_message("That slot is not configured. Ask an administrator to set it with `/setslot`.", ephemeral=True)
-                return
-            start = parse_dt(slot["starts_at"])
-            now = datetime.now(timezone.utc)
-            if start <= now:
-                await interaction.response.send_message("That slot has already started. Choose a future slot.", ephemeral=True)
-                return
-            duration = int(await self.bot.db.setting("match_duration_minutes", "120") or "120")
-            end = start + timedelta(minutes=max(15, duration))
-            active = await self.bot.db.fetchall("SELECT * FROM bookings WHERE status IN ('pending','confirmed','allocating','in_progress')")
-            for existing in active:
-                if not ({str(fixture["team_a_id"]), str(fixture["team_b_id"])} & {str(existing["team_a_id"]), str(existing["team_b_id"])}):
-                    continue
-                other_start = parse_dt(existing["starts_at"])
-                other_end = other_start + timedelta(minutes=max(15, duration))
-                if start < other_end and other_start < end:
-                    await interaction.response.send_message("That team already has an overlapping booking. Choose another slot or ask an administrator to resolve the conflict.", ephemeral=True)
-                    return
-            # Only one active booking per fixture.
-            duplicate = await self.bot.db.fetchone("SELECT booking_id FROM bookings WHERE fixture_id=? AND status IN ('pending','confirmed','allocating','in_progress','completed')", (fixture_id,))
-            if duplicate:
-                await interaction.response.send_message(f"This fixture already has an active booking: `{duplicate['booking_id']}`.", ephemeral=True)
-                return
-            booking_id = str(uuid.uuid4())
-            opposite_id = str(fixture["team_b_id"] if own_team_id == str(fixture["team_a_id"]) else fixture["team_a_id"])
-            await self.bot.db.execute(
-                "INSERT INTO bookings(booking_id,fixture_id,team_a_id,team_b_id,slot_number,starts_at,requested_by,requesting_team_id,status,expected_legs,matchday,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (booking_id, fixture_id, fixture["team_a_id"], fixture["team_b_id"], slot_number, start.isoformat(timespec="seconds"), str(interaction.user.id), own_team_id, "pending", self.bot.settings.expected_legs, int(fixture["round_number"] or 1), utc_now(), utc_now()),
-            )
-        opponent_staff = await self.bot.db.fetchall("SELECT user_id FROM team_staff WHERE team_id=?", (opposite_id,))
-        embed = discord.Embed(title="UEL SLOT REQUEST", description=f"**{fixture['team_a_name']}** vs **{fixture['team_b_name']}**", color=0xDDE4EF)
-        embed.add_field(name="Requested slot", value=f"Slot {slot_number} · <t:{int(start.timestamp())}:F>\n<t:{int(start.timestamp())}:R>", inline=False)
-        embed.add_field(name="Fixture", value=f"`{fixture_id}`", inline=False)
-        embed.set_footer(text=f"Booking ID: {booking_id}")
-        view = BookingDecisionView(self.bot, booking_id)
-        delivered = 0
-        for staff in opponent_staff:
-            try:
-                member = await interaction.guild.fetch_member(int(staff["user_id"]))
-                dm_message = await member.send(embed=embed, view=BookingDecisionView(self.bot, booking_id))
-                await self.bot.db.execute("INSERT OR IGNORE INTO booking_notifications(booking_id,user_id,channel_id,message_id) VALUES(?,?,?,?)", (booking_id, str(staff["user_id"]), str(dm_message.channel.id), str(dm_message.id)))
-                delivered += 1
-            except (discord.Forbidden, discord.NotFound, discord.HTTPException, ValueError):
-                continue
-        await interaction.response.send_message(f"Booking request created. Opposing managers notified: {delivered}. The booking remains pending until accepted. ID: `{booking_id}`", ephemeral=True)
-        await self.bot.db.audit(str(interaction.user.id), "booking.requested", {"booking_id": booking_id, "fixture_id": fixture_id, "slot_number": slot_number})
-        if delivered == 0 and self.bot.settings.admin_channel_id:
-            channel = self.bot.get_channel(self.bot.settings.admin_channel_id)
-            if channel:
-                await channel.send(f"Could not DM opposing managers for booking `{booking_id}`. Ask them to enable DMs or handle it manually.")
+        existing = await self.bot.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (fixture_id,))
+        if existing and existing["status"] == "locked":
+            await interaction.response.send_message("This fixture already has a locked kickoff.", ephemeral=True)
+            return
+        if existing and existing["status"] == "open":
+            await interaction.response.send_message("This fixture already has an open slot picker.", ephemeral=True)
+            return
+        await self.bot.db.execute(
+            "INSERT INTO fixture_slot_panels(fixture_id,channel_id,created_by,status,created_at,updated_at) VALUES(?,?,?,'open',?,?) ON CONFLICT(fixture_id) DO UPDATE SET team_a_slot=NULL,team_b_slot=NULL,channel_id=excluded.channel_id,message_id=NULL,created_by=excluded.created_by,status='open',booking_id=NULL,updated_at=excluded.updated_at",
+            (fixture_id, str(interaction.channel.id), str(interaction.user.id), utc_now(), utc_now()),
+        )
+        panel = await self.bot.db.fetchone("SELECT * FROM fixture_slot_panels WHERE fixture_id=?", (fixture_id,))
+        occupied_rows = await self.bot.db.fetchall("SELECT slot_number FROM bookings WHERE status IN ('pending','confirmed','allocating','in_progress','completed')")
+        occupied = {int(row["slot_number"]) for row in occupied_rows}
+        embed = slot_panel_embed(fixture, panel, configured, occupied)
+        await interaction.response.send_message(embed=embed, view=FixtureSlotView(self.bot, fixture_id, configured, panel, occupied))
+        message = await interaction.original_response()
+        await self.bot.db.execute("UPDATE fixture_slot_panels SET message_id=?,updated_at=? WHERE fixture_id=?", (str(message.id), utc_now(), fixture_id))
+        await self.bot.db.audit(str(interaction.user.id), "fixture.slot_panel_created", {"fixture_id": fixture_id, "channel_id": interaction.channel.id})
 
     @slot.autocomplete("fixture_id")
     async def fixture_autocomplete_hook(self, interaction: discord.Interaction, current: str):
         return await self.fixture_autocomplete(interaction, current)
-
-    @slot.autocomplete("slot_number")
-    async def slot_autocomplete_hook(self, interaction: discord.Interaction, current: str):
-        return await self.slot_autocomplete(interaction, current)
 
     @app_commands.command(name="slots", description="Show configured slots and upcoming bookings")
     async def slots(self, interaction: discord.Interaction):
@@ -183,9 +276,9 @@ class Scheduling(commands.Cog):
         await interaction.response.send_message(f"Booking `{row['booking_id']}` cancelled.", ephemeral=True)
         await self.bot.db.audit(str(interaction.user.id), "booking.cancelled", {"booking_id": row["booking_id"]})
 
-    @app_commands.command(name="setslot", description="Configure one of the 19 UEL slot dates/times (ISO-8601 with timezone)")
+    @app_commands.command(name="setslot", description="Configure one of the 16 UEL kickoff slots (ISO-8601 with timezone)")
     @admin_check()
-    async def setslot(self, interaction: discord.Interaction, slot_number: app_commands.Range[int, 1, 19], starts_at: str, label: str = "UEL slot"):
+    async def setslot(self, interaction: discord.Interaction, slot_number: app_commands.Range[int, 1, 16], starts_at: str, label: str = "UEL slot"):
         try:
             parsed = parse_dt(starts_at)
         except Exception:
@@ -203,7 +296,7 @@ class Scheduling(commands.Cog):
 
     @app_commands.command(name="disable_slot", description="Disable a configured slot")
     @admin_check()
-    async def disable_slot(self, interaction: discord.Interaction, slot_number: app_commands.Range[int, 1, 19]):
+    async def disable_slot(self, interaction: discord.Interaction, slot_number: app_commands.Range[int, 1, 16]):
         await self.bot.db.execute("UPDATE slot_options SET enabled=0,updated_at=? WHERE slot_number=?", (utc_now(), slot_number))
         await interaction.response.send_message(f"Slot {slot_number} disabled.", ephemeral=True)
 
