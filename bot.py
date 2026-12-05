@@ -113,12 +113,21 @@ class UELBot(commands.Bot):
             except Exception:
                 self.logger.exception("Could not restore booking approval view for %s", row["booking_id"])
 
-        if self.settings.guild_id:
-            guild = discord.Object(id=self.settings.guild_id)
-            self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
-        else:
-            await self.tree.sync()
+        # Register slash commands in the background. A Discord REST rate limit
+        # must not hold up the Gateway connection and leave the bot appearing offline.
+        asyncio.create_task(self._sync_application_commands(), name="uel-command-sync")
+
+    async def _sync_application_commands(self) -> None:
+        try:
+            if self.settings.guild_id:
+                guild = discord.Object(id=self.settings.guild_id)
+                self.tree.copy_global_to(guild=guild)
+                synced = await self.tree.sync(guild=guild)
+            else:
+                synced = await self.tree.sync()
+            self.logger.info("Application command sync completed (%s commands)", len(synced))
+        except Exception:
+            self.logger.exception("Application command sync failed")
 
     async def on_ready(self) -> None:
         if not self._scheduler_started:
