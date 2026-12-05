@@ -6,7 +6,7 @@ The bot's own SQLite database stores scheduling state and temporary workflow dat
 
 ## 1. What is included
 
-- `/slot`, `/slots`, `/slotcancel`: persistent slot requests with opposing-team manager approval.
+- `/slot`, `/slots`, `/slotcancel`: persistent fixture slot picker. Each team's manager/assistant chooses independently; kickoff locks automatically only when both choose the same available slot.
 - Persistent 19-slot configuration. Times are stored in UTC; Discord timestamps render in each viewer's local timezone.
 - Team overlap protection with a configurable match duration.
 - Reusable Coderoom pool, message-count threshold, automatic role permissions, retry window and administrator alerts.
@@ -146,7 +146,7 @@ After the bot is online, run these commands in the UEL server:
 4. `/setteamstaff team_id manager assistant` — set the manager and optional assistant. Use `/addteamassistant` for extra assistants. These staff mappings control who can book and accept matches.
 5. `/setcoderooms channel_ids` — configure the existing reusable text channels, using mentions or comma-separated IDs.
 6. `/setadminchannel channel` and `/setreviewchannel channel` — configure notifications and OCR review.
-7. `/setslot` — configure each of the 19 upcoming slot numbers with an ISO-8601 time including its timezone, for example `2026-12-12T19:00:00+06:00`. Do not use example timestamps as permanent slot values.
+7. `/setslot` — configure each of the 16 kickoff slot numbers with an ISO-8601 time including its timezone, for example `2026-12-12T19:00:00+06:00`. Do not use example timestamps as permanent slot values.
 8. `/setlineupsize` — configure the actual UEL lineup count. The bot deliberately does not assume it.
 9. `/setmatchduration` — set the overlap protection window. The default used before you change it is 120 minutes.
 10. `/setminattendance` — set the attendance threshold. Default 0 disables short-attendance alerts until the league's minimum is confirmed.
@@ -158,9 +158,9 @@ Before match preparation is used, an administrator must set the home team for ea
 
 ### Booking
 
-- A configured manager/assistant runs `/slot`, selects a website fixture, one of the configured 19 slot numbers, and the side they represent when needed.
-- The opposing team's configured manager/assistant receives a DM with Accept/Reject buttons.
-- After acceptance, the database records the booking. The bot's DB polling scheduler opens a free Coderoom at the start time. Bookings survive restarts because the scheduler reads stored booking rows instead of relying on in-memory timers.
+- A configured manager/assistant (or UEL admin) runs `/slot` and selects a website fixture. The bot posts a public fixture panel with separate dropdowns for Team A and Team B.
+- Each team's configured manager/assistant chooses its own slot from the available configured slots (1–16). Either team can change its choice while the panel remains open.
+- The kickoff locks and creates a confirmed booking only when both teams choose the same available slot. The bot's DB polling scheduler opens a free Coderoom at the configured start time. Bookings survive restarts because the scheduler reads stored booking rows instead of relying on in-memory timers.
 - `/slots` shows configured times and active bookings. `/slotcancel` cancels a pending/confirmed booking. Administrators can use `/forceopen` to retry room allocation.
 
 ### Match preparation
