@@ -11,6 +11,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _optional_id(value: str, name: str) -> int | None:
+    value = value.strip()
+    # Ignore untouched template values such as YOUR_ADMIN_CHANNEL_ID.
+    if not value or value.startswith("YOUR_") or value in {"CHANGE_ME", "YOUR_CHANNEL_ID"}:
+        return None
+    if not value.isdigit():
+        raise ValueError(f"{name} must be a numeric Discord channel ID, got {value!r}")
+    return int(value)
+
+
 def _ids(value: str) -> tuple[int, ...]:
     result = []
     for part in value.split(","):
@@ -67,8 +77,8 @@ class Settings:
             database_path=db_path,
             data_dir=data_dir,
             admin_role_ids=_ids(os.getenv("ADMIN_ROLE_IDS", "")),
-            admin_channel_id=int(admin_channel) if admin_channel else None,
-            review_channel_id=int(review_channel) if review_channel else None,
+            admin_channel_id=_optional_id(admin_channel, "ADMIN_CHANNEL_ID"),
+            review_channel_id=_optional_id(review_channel, "RESULT_REVIEW_CHANNEL_ID"),
             coderoom_channel_ids=_ids(os.getenv("CODEROOM_CHANNEL_IDS", "")),
             ocr_model=os.getenv("OCR_MODEL", "gpt-4o-mini"),
             assistant_model=os.getenv("ASSISTANT_MODEL", "gpt-4o-mini"),
