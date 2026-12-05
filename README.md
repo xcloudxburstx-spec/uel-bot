@@ -7,7 +7,7 @@ The bot's own SQLite database stores scheduling state and temporary workflow dat
 ## 1. What is included
 
 - `/slot`, `/slots`, `/slotcancel`: persistent fixture slot picker. Each team's manager/assistant chooses independently; kickoff locks automatically only when both choose the same available slot.
-- Persistent 19-slot configuration. Times are stored in UTC; Discord timestamps render in each viewer's local timezone.
+- Persistent 16-slot configuration. Times are stored in UTC; Discord timestamps render in each viewer's local timezone.
 - Team overlap protection with a configurable match duration.
 - Reusable Coderoom pool, message-count threshold, automatic role permissions, retry window and administrator alerts.
 - Attendance buttons for registered players and configured team staff, including separate player/staff counts.
