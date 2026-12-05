@@ -73,11 +73,11 @@ def slot_panel_embed(fixture, panel, options, occupied):
         embed.add_field(name="Kickoff locked", value=f"**Slot {a}**{when}", inline=False)
         embed.set_footer(text="Both teams selected the same slot. This kickoff is confirmed.")
     else:
-        embed.add_field(name="Kickoff slots", value="\n".join(
-            f"Slot {n}" + (" — **booked**" if n in occupied else " — **booked for this match**" if n == a == b else "")
-            for n in range(1, 17)
-        ), inline=False)
         embed.set_footer(text="Each team's manager/assistant selects a slot. Kickoff locks when both choices match.")
+    embed.add_field(name="Kickoff slots", value="\n".join(
+        f"Slot {n}" + (" — **booked**" if n in occupied else " — **booked for this match**" if panel["status"] == "locked" and n == a == b else "")
+        for n in range(1, 17)
+    ), inline=False)
     return embed
 
 
